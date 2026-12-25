@@ -4,5 +4,7 @@ venv/
 env/
 .ipynb_checkpoints/
 conversion.log
+conversion.log.*
+temp_pdfs/
 merged_output.pdf
 
