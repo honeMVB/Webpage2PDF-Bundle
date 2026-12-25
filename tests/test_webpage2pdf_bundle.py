@@ -103,8 +103,22 @@ class FakePdfMerger:
 
 class TestImportSafety(unittest.TestCase):
     def test_import_has_no_bootstrap_or_log_side_effects(self):
-        self.assertFalse(os.path.exists(os.path.join(REPO_ROOT, "venv")))
-        self.assertFalse(os.path.exists(os.path.join(REPO_ROOT, "conversion.log")))
+        with tempfile.TemporaryDirectory() as tmp:
+            code = (
+                f"import os, sys; sys.path.insert(0, {REPO_ROOT!r}); "
+                "import webpage2pdf_bundle; "
+                "assert not os.path.exists('venv'); "
+                "assert not os.path.exists('conversion.log'); "
+                "assert webpage2pdf_bundle.APP_VERSION == '2.2.0'"
+            )
+            res = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=tmp,
+                capture_output=True,
+                text=True,
+                shell=False,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr or res.stdout)
         self.assertEqual(app.APP_VERSION, "2.2.0")
 
 
@@ -261,10 +275,16 @@ class TestSanitizationAndFilenames(unittest.TestCase):
             _write_fake_pdf(existing)
             used = set()
             p1 = app.resolve_unique_path(tmp, "example.com", ".pdf", used_paths=used)
-            p2 = app.resolve_unique_path(tmp, "Example.COM", ".pdf", used_paths=used)
+            p2 = app.resolve_unique_path(tmp, "example.com", ".pdf", used_paths=used)
             self.assertEqual(os.path.basename(p1), "example.com_2.pdf")
-            self.assertEqual(os.path.basename(p2), "Example.COM_3.pdf")
+            self.assertEqual(os.path.basename(p2), "example.com_3.pdf")
             self.assertNotEqual(os.path.normcase(p1), os.path.normcase(p2))
+
+            p3 = app.resolve_unique_path(tmp, "Example.COM", ".pdf", used_paths=used)
+            if os.path.normcase("A") == os.path.normcase("a"):
+                self.assertEqual(os.path.basename(p3), "Example.COM_4.pdf")
+            else:
+                self.assertEqual(os.path.basename(p3), "Example.COM.pdf")
 
     def test_validate_output_destination_rejects_invalid_and_unwritable(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -529,6 +549,34 @@ class TestPdfMerging(unittest.TestCase):
             )
             self.assertTrue(res_c.cancelled)
             self.assertFalse(os.path.exists(out_pdf))
+
+    def test_merge_cancel_during_write_preserves_existing_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p1 = os.path.join(tmp, "1.pdf")
+            _write_fake_pdf(p1)
+            out_pdf = os.path.join(tmp, "existing.pdf")
+            original = b"%PDF-1.4 original intact\n%%EOF\n"
+            _write_fake_pdf(out_pdf, original)
+
+            ev = threading.Event()
+
+            class CancelDuringWriteMerger(FakePdfMerger):
+                def write(self, fh):
+                    super().write(fh)
+                    ev.set()
+
+            res = app.merge_pdfs(
+                [(1, "https://a.test", p1)],
+                out_pdf,
+                cancel_event=ev,
+                merger_factory=CancelDuringWriteMerger,
+            )
+            self.assertTrue(res.cancelled)
+            self.assertFalse(res.success)
+            with open(out_pdf, "rb") as fh:
+                self.assertEqual(fh.read(), original)
+            leftovers = [n for n in os.listdir(tmp) if n.startswith(".merge_")]
+            self.assertEqual(leftovers, [])
 
 
 class TestBootstrapAndLogging(unittest.TestCase):

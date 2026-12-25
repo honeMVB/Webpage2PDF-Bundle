@@ -1030,6 +1030,11 @@ def merge_pdfs(
         if not is_valid_pdf(tmp_path):
             raise OSError("Merged output file was empty or invalid.")
 
+        if cancel_event is not None and cancel_event.is_set():
+            result.cancelled = True
+            result.error = "Cancelled by user."
+            return result
+
         os.replace(tmp_path, abs_output)
         tmp_path = None
         result.output_path = abs_output
